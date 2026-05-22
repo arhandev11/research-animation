@@ -8,8 +8,11 @@ gsap.registerPlugin(ScrollTrigger)
 export function useLenis() {
   useEffect(() => {
     const lenis = new Lenis({
-      lerp: 0.1,
+      // Lower lerp = more cushion (1 = no smoothing, 0 = infinite easing)
+      lerp: 0.075,
       smoothWheel: true,
+      wheelMultiplier: 0.85,
+      touchMultiplier: 1.4,
     })
 
     lenis.on('scroll', ScrollTrigger.update)

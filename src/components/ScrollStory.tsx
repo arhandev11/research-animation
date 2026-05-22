@@ -45,8 +45,9 @@ const CHAPTERS = [
 // Compose phases — alternating rest/transition with even progress allocation.
 const buildPhases = (): Phase[] => {
   // 5 rest zones + 4 transition zones = 9 phases
-  // Weights: rest=3, transition=1 (rest dominates so reader can read)
-  const weights = [3, 1, 3, 1, 3, 1, 3, 1, 3]
+  // Weights: rest=3, transition=1.4 — give transitions a bit more runway
+  // so the animation feels slower and smoother during scroll.
+  const weights = [3, 1.4, 3, 1.4, 3, 1.4, 3, 1.4, 3]
   const total = weights.reduce((a, b) => a + b, 0)
   const phases: Phase[] = []
   let cursor = 0
@@ -76,13 +77,15 @@ const buildPhases = (): Phase[] => {
 
 const PHASES = buildPhases()
 
+// smoothstep — softer in/out than easeInOutQuad
+const smootherstep = (t: number) => t * t * t * (t * (t * 6 - 15) + 10)
+
 const frameAt = (progress: number): number => {
   for (const p of PHASES) {
     if (progress >= p.from && progress <= p.to) {
       if (p.kind === 'rest') return p.frame
       const t = (progress - p.from) / (p.to - p.from)
-      // Ease the transition slightly so it feels less mechanical
-      const eased = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2
+      const eased = smootherstep(t)
       return p.fromFrame + (p.toFrame - p.fromFrame) * eased
     }
   }
@@ -91,13 +94,17 @@ const frameAt = (progress: number): number => {
     : 0
 }
 
+const chapterIndexByFrame = (frame: number) =>
+  CHAPTERS.findIndex((c) => c.restFrame === frame)
+
 const chapterAt = (progress: number): number => {
   for (const p of PHASES) {
     if (progress >= p.from && progress <= p.to) {
       if (p.kind === 'rest') return p.chapter
-      // During transition, snap to the next chapter visually
       const t = (progress - p.from) / (p.to - p.from)
-      return t < 0.5 ? p.fromFrame === CHAPTERS[0].restFrame ? 0 : CHAPTERS.findIndex((c) => c.restFrame === p.fromFrame) : CHAPTERS.findIndex((c) => c.restFrame === p.toFrame)
+      const fromIdx = chapterIndexByFrame(p.fromFrame)
+      const toIdx = chapterIndexByFrame(p.toFrame)
+      return t < 0.5 ? fromIdx : toIdx
     }
   }
   return CHAPTERS.length - 1
@@ -106,19 +113,27 @@ const chapterAt = (progress: number): number => {
 // Opacity envelope for a section's text: full opacity during its rest zone,
 // fades during the adjacent transitions.
 const sectionOpacity = (progress: number, sectionIdx: number): number => {
-  const restPhases = PHASES.filter((p): p is Extract<Phase, { kind: 'rest' }> => p.kind === 'rest')
+  const restPhases = PHASES.filter(
+    (p): p is Extract<Phase, { kind: 'rest' }> => p.kind === 'rest'
+  )
   const rest = restPhases[sectionIdx]
   if (!rest) return 0
 
-  const FADE = 0.04 // how much of the progress range to fade over
+  // Wider fade window — text comes in earlier and lingers longer
+  const FADE_IN = 0.05
+  const FADE_OUT = 0.05
 
-  if (progress < rest.from - FADE) return 0
-  if (progress > rest.to + FADE) return 0
+  if (progress < rest.from - FADE_IN) return 0
+  if (progress > rest.to + FADE_OUT) return 0
   if (progress >= rest.from && progress <= rest.to) return 1
+
+  // Use smoothstep so the fade itself eases rather than linear ramp
   if (progress < rest.from) {
-    return (progress - (rest.from - FADE)) / FADE
+    const t = (progress - (rest.from - FADE_IN)) / FADE_IN
+    return smootherstep(Math.max(0, Math.min(1, t)))
   }
-  return 1 - (progress - rest.to) / FADE
+  const t = 1 - (progress - rest.to) / FADE_OUT
+  return smootherstep(Math.max(0, Math.min(1, t)))
 }
 
 export function ScrollStory() {
@@ -175,12 +190,29 @@ export function ScrollStory() {
 
       const render = (progress: number) => {
         const f = frameAt(progress)
-        const idx = Math.min(TOTAL_FRAMES - 1, Math.max(0, Math.round(f)))
-        const img = images[idx]
-        if (img && img.complete && img.naturalWidth > 0) {
+        // Sub-frame index — fractional part is used to cross-fade
+        // between adjacent frames so transitions look smooth instead
+        // of stepped.
+        const clamped = Math.max(0, Math.min(TOTAL_FRAMES - 1, f))
+        const lo = Math.floor(clamped)
+        const hi = Math.min(TOTAL_FRAMES - 1, lo + 1)
+        const blend = clamped - lo
+
+        const imgA = images[lo]
+        const imgB = images[hi]
+        if (imgA && imgA.complete && imgA.naturalWidth > 0) {
           ctx.clearRect(0, 0, canvas.width, canvas.height)
-          ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
+          ctx.globalAlpha = 1
+          ctx.drawImage(imgA, 0, 0, canvas.width, canvas.height)
+          if (blend > 0 && imgB && imgB.complete && imgB.naturalWidth > 0) {
+            ctx.globalAlpha = blend
+            ctx.drawImage(imgB, 0, 0, canvas.width, canvas.height)
+            ctx.globalAlpha = 1
+          }
         }
+
+        // Chrome shows the nearest frame (for the counter readout)
+        const idx = blend < 0.5 ? lo : hi
         if (frameNumRef.current) {
           frameNumRef.current.textContent = String(idx + 1).padStart(3, '0')
         }
@@ -213,7 +245,10 @@ export function ScrollStory() {
         trigger: container,
         start: 'top top',
         end: 'bottom bottom',
-        scrub: 0.5,
+        // Higher scrub = more cushion between actual scroll and rendered
+        // progress. 1.2s of catch-up lag smooths the perceived motion
+        // significantly without feeling laggy.
+        scrub: 1.2,
         pin: sticky,
         anticipatePin: 1,
         onUpdate: (self) => render(self.progress),
