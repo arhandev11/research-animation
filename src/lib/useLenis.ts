@@ -5,6 +5,15 @@ import { ScrollTrigger } from 'gsap/ScrollTrigger'
 
 gsap.registerPlugin(ScrollTrigger)
 
+// Module-level singleton so other components (e.g. ScrollStory) can
+// drive programmatic scrolls through Lenis. ScrollTrigger's built-in
+// snap calls window.scrollTo directly, which Lenis fights on the next
+// frame; we need to route programmatic scroll through Lenis itself.
+let lenisInstance: Lenis | null = null
+export function getLenis(): Lenis | null {
+  return lenisInstance
+}
+
 export function useLenis() {
   useEffect(() => {
     const lenis = new Lenis({
@@ -14,6 +23,7 @@ export function useLenis() {
       wheelMultiplier: 0.85,
       touchMultiplier: 1.4,
     })
+    lenisInstance = lenis
 
     lenis.on('scroll', ScrollTrigger.update)
 
@@ -24,6 +34,7 @@ export function useLenis() {
     return () => {
       gsap.ticker.remove(raf)
       lenis.destroy()
+      lenisInstance = null
     }
   }, [])
 }

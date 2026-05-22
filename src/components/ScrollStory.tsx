@@ -2,6 +2,7 @@ import { useRef, useState } from 'react'
 import gsap from 'gsap'
 import { ScrollTrigger } from 'gsap/ScrollTrigger'
 import { useGSAP } from '@gsap/react'
+import { getLenis } from '../lib/useLenis'
 import './ScrollStory.css'
 
 gsap.registerPlugin(ScrollTrigger, useGSAP)
@@ -15,24 +16,18 @@ const framePath = (i: number) =>
   `/frames/ezgif-frame-${String(i).padStart(3, '0')}.${FRAME_EXT}`
 
 /**
- * Story timeline:
+ * Story timeline (continuous-rotation model):
  *
- * Each chapter (`rest`) holds a single frame as background while the reader
- * reads its content. Between chapters (`transition`) the canvas animates
- * through the next range of frames.
+ * The wallet rotates on EVERY scroll-tick — no flat-hold zones. The 5
+ * chapter "rest frames" act as keyframe waypoints: each is anchored at
+ * an evenly-spaced progress checkpoint, and the canvas linearly
+ * interpolates the frame index between adjacent keyframes. So scrolling
+ * always moves the picture; the chapters are just stop-targets that the
+ * snap rig pulls you onto when you stop scrolling.
  *
- * The whole thing maps onto normalized scroll progress 0 → 1 of the .story
- * container. Section heights below determine the actual scroll runway.
+ * Progress 0 → 1 spans the entire pinned story; chapter checkpoints sit
+ * evenly along it (0, 0.25, 0.5, 0.75, 1).
  */
-type Phase =
-  | { kind: 'rest'; from: number; to: number; frame: number; chapter: number }
-  | {
-      kind: 'transition'
-      from: number
-      to: number
-      fromFrame: number
-      toFrame: number
-    }
 
 const CHAPTERS = [
   { id: 1, restFrame: 18, label: 'I — Masthead' },
@@ -42,97 +37,58 @@ const CHAPTERS = [
   { id: 5, restFrame: 165, label: 'V — Properties' },
 ] as const
 
-// Compose phases — alternating rest/transition with even progress allocation.
-const buildPhases = (): Phase[] => {
-  // 5 rest zones + 4 transition zones = 9 phases
-  // Weights: rest=3, transition=1.4 — give transitions a bit more runway
-  // so the animation feels slower and smoother during scroll.
-  const weights = [3, 1.4, 3, 1.4, 3, 1.4, 3, 1.4, 3]
-  const total = weights.reduce((a, b) => a + b, 0)
-  const phases: Phase[] = []
-  let cursor = 0
-  let chapterIdx = 0
-  for (let i = 0; i < weights.length; i++) {
-    const w = weights[i] / total
-    const from = cursor
-    const to = cursor + w
-    if (i % 2 === 0) {
-      phases.push({
-        kind: 'rest',
-        from,
-        to,
-        frame: CHAPTERS[chapterIdx].restFrame,
-        chapter: chapterIdx,
-      })
-      chapterIdx++
-    } else {
-      const prev = CHAPTERS[chapterIdx - 1].restFrame
-      const next = CHAPTERS[chapterIdx].restFrame
-      phases.push({ kind: 'transition', from, to, fromFrame: prev, toFrame: next })
-    }
-    cursor = to
-  }
-  return phases
-}
+// Evenly-spaced chapter checkpoints in normalized scroll progress.
+// CHECKPOINTS[i] is where CHAPTERS[i].restFrame is shown exactly.
+const CHECKPOINTS = CHAPTERS.map((_, i) => i / (CHAPTERS.length - 1))
 
-const PHASES = buildPhases()
+const nearest = (target: number, values: number[]) =>
+  values.reduce((a, b) =>
+    Math.abs(b - target) < Math.abs(a - target) ? b : a
+  )
 
 // smoothstep — softer in/out than easeInOutQuad
 const smootherstep = (t: number) => t * t * t * (t * (t * 6 - 15) + 10)
 
+// Linear interpolation between adjacent chapter keyframes. Linear (not
+// eased) is deliberate — the user wants constant frame-velocity per
+// scroll-pixel so the wallet never *feels* like it pauses at a chapter.
 const frameAt = (progress: number): number => {
-  for (const p of PHASES) {
-    if (progress >= p.from && progress <= p.to) {
-      if (p.kind === 'rest') return p.frame
-      const t = (progress - p.from) / (p.to - p.from)
-      const eased = smootherstep(t)
-      return p.fromFrame + (p.toFrame - p.fromFrame) * eased
-    }
-  }
-  return PHASES[PHASES.length - 1].kind === 'rest'
-    ? (PHASES[PHASES.length - 1] as { frame: number }).frame
-    : 0
+  const clamped = Math.max(0, Math.min(1, progress))
+  const segs = CHAPTERS.length - 1 // 4 segments between 5 chapters
+  const segFloat = clamped * segs
+  const lo = Math.min(segs - 1, Math.floor(segFloat))
+  const t = segFloat - lo
+  const fromFrame = CHAPTERS[lo].restFrame
+  const toFrame = CHAPTERS[lo + 1].restFrame
+  return fromFrame + (toFrame - fromFrame) * t
 }
 
-const chapterIndexByFrame = (frame: number) =>
-  CHAPTERS.findIndex((c) => c.restFrame === frame)
-
+// Which chapter (index) is the user closest to? Used for chrome label.
 const chapterAt = (progress: number): number => {
-  for (const p of PHASES) {
-    if (progress >= p.from && progress <= p.to) {
-      if (p.kind === 'rest') return p.chapter
-      const t = (progress - p.from) / (p.to - p.from)
-      const fromIdx = chapterIndexByFrame(p.fromFrame)
-      const toIdx = chapterIndexByFrame(p.toFrame)
-      return t < 0.5 ? fromIdx : toIdx
-    }
-  }
-  return CHAPTERS.length - 1
+  const segs = CHAPTERS.length - 1
+  return Math.round(Math.max(0, Math.min(1, progress)) * segs)
 }
 
-// Opacity envelope for a section's text: full opacity during its rest zone,
-// fades during the adjacent transitions.
-const sectionOpacity = (progress: number, sectionIdx: number): number => {
-  const restPhases = PHASES.filter(
-    (p): p is Extract<Phase, { kind: 'rest' }> => p.kind === 'rest'
-  )
-  const rest = restPhases[sectionIdx]
-  if (!rest) return 0
+// Opacity envelope for a chapter's overlay text. Peaks at the chapter's
+// checkpoint and fades symmetrically as progress moves away. Adjacent
+// chapters' fade windows slightly overlap so the text cross-fades
+// rather than gapping out to black between chapters.
+const sectionOpacity = (progress: number, chapterIdx: number): number => {
+  const checkpoint = CHECKPOINTS[chapterIdx]
+  if (checkpoint === undefined) return 0
+  const distance = Math.abs(progress - checkpoint)
 
-  // Wider fade window — text comes in earlier and lingers longer
-  const FADE_IN = 0.05
-  const FADE_OUT = 0.05
+  // Spacing between adjacent chapters in progress units (e.g. 0.25 for 5)
+  const spacing = 1 / (CHAPTERS.length - 1)
+  // Hold at full opacity within this distance of the checkpoint.
+  const FULL = spacing * 0.18
+  // Linearly fade to zero by this distance — set just past half-spacing
+  // so adjacent chapters cross-fade for a brief moment in the middle.
+  const FADE = spacing * 0.6
 
-  if (progress < rest.from - FADE_IN) return 0
-  if (progress > rest.to + FADE_OUT) return 0
-  if (progress >= rest.from && progress <= rest.to) return 1
-
-  // Use smoothstep so the fade itself eases rather than linear ramp
-  if (progress < rest.from) {
-    const t = (progress - (rest.from - FADE_IN)) / FADE_IN
-    return smootherstep(Math.max(0, Math.min(1, t)))
-  }
-  const t = 1 - (progress - rest.to) / FADE_OUT
+  if (distance < FULL) return 1
+  if (distance > FADE) return 0
+  const t = 1 - (distance - FULL) / (FADE - FULL)
   return smootherstep(Math.max(0, Math.min(1, t)))
 }
 
@@ -163,29 +119,81 @@ export function ScrollStory() {
       const container = containerRef.current
       const sticky = stickyRef.current
       if (!canvas || !container || !sticky) return
-      const ctx = canvas.getContext('2d')
+      const ctx = canvas.getContext('2d', { alpha: false })
       if (!ctx) return
 
-      canvas.width = FRAME_WIDTH
-      canvas.height = FRAME_HEIGHT
+      // Backing store matches the canvas's *display* size × devicePixelRatio
+      // so frames are rendered at native resolution instead of being scaled
+      // up by the browser — that scaling is a major source of perceived
+      // jitter during the scrub. Re-run on viewport resize.
+      let displayWidth = 0
+      let displayHeight = 0
+      const resize = () => {
+        const dpr = Math.min(window.devicePixelRatio || 1, 2)
+        const rect = canvas.getBoundingClientRect()
+        const w = Math.round(rect.width * dpr)
+        const h = Math.round(rect.height * dpr)
+        if (w === displayWidth && h === displayHeight) return
+        displayWidth = w
+        displayHeight = h
+        canvas.width = w
+        canvas.height = h
+      }
+      resize()
+      window.addEventListener('resize', resize, { passive: true })
 
-      const images: HTMLImageElement[] = []
+      // Cover-fit math (replicating CSS `object-fit: cover`) so we always
+      // know the exact draw rect for an image of frame aspect ratio.
+      const frameAspect = FRAME_WIDTH / FRAME_HEIGHT
+      const coverRect = () => {
+        const cw = canvas.width
+        const ch = canvas.height
+        const canvasAspect = cw / ch
+        let dw: number, dh: number, dx: number, dy: number
+        if (canvasAspect > frameAspect) {
+          dw = cw
+          dh = cw / frameAspect
+          dx = 0
+          dy = (ch - dh) / 2
+        } else {
+          dh = ch
+          dw = ch * frameAspect
+          dx = (cw - dw) / 2
+          dy = 0
+        }
+        return { dx, dy, dw, dh }
+      }
+
+      // Decode each JPEG into an ImageBitmap up front. ImageBitmap is GPU
+      // friendly and drawImage'd much faster than HTMLImageElement, which
+      // matters when we draw two per frame for the cross-fade.
+      const bitmaps: (ImageBitmap | null)[] = new Array(TOTAL_FRAMES).fill(null)
       let loadedCount = 0
       let failedCount = 0
+      let cancelled = false
 
       for (let i = 0; i < TOTAL_FRAMES; i++) {
-        const img = new Image()
-        img.onload = () => {
-          loadedCount++
-          setLoaded(loadedCount)
-          if (i === 0) render(0)
-        }
-        img.onerror = () => {
-          failedCount++
-          if (failedCount > TOTAL_FRAMES / 2) setFailed(true)
-        }
-        img.src = framePath(i + 1)
-        images.push(img)
+        const idx = i
+        fetch(framePath(idx + 1))
+          .then((res) => {
+            if (!res.ok) throw new Error('frame fetch failed')
+            return res.blob()
+          })
+          .then((blob) => createImageBitmap(blob))
+          .then((bmp) => {
+            if (cancelled) {
+              bmp.close()
+              return
+            }
+            bitmaps[idx] = bmp
+            loadedCount++
+            setLoaded(loadedCount)
+            if (idx === 0) render(0)
+          })
+          .catch(() => {
+            failedCount++
+            if (failedCount > TOTAL_FRAMES / 2) setFailed(true)
+          })
       }
 
       const render = (progress: number) => {
@@ -196,23 +204,27 @@ export function ScrollStory() {
         const clamped = Math.max(0, Math.min(TOTAL_FRAMES - 1, f))
         const lo = Math.floor(clamped)
         const hi = Math.min(TOTAL_FRAMES - 1, lo + 1)
-        const blend = clamped - lo
+        // Apply smoothstep to the blend itself so cross-fades ease in
+        // and out rather than ramping linearly — removes the perceived
+        // edge as adjacent frames swap.
+        const raw = clamped - lo
+        const blend = raw * raw * (3 - 2 * raw)
 
-        const imgA = images[lo]
-        const imgB = images[hi]
-        if (imgA && imgA.complete && imgA.naturalWidth > 0) {
-          ctx.clearRect(0, 0, canvas.width, canvas.height)
+        const imgA = bitmaps[lo]
+        const imgB = bitmaps[hi]
+        if (imgA) {
+          const { dx, dy, dw, dh } = coverRect()
           ctx.globalAlpha = 1
-          ctx.drawImage(imgA, 0, 0, canvas.width, canvas.height)
-          if (blend > 0 && imgB && imgB.complete && imgB.naturalWidth > 0) {
+          ctx.drawImage(imgA, dx, dy, dw, dh)
+          if (blend > 0 && imgB) {
             ctx.globalAlpha = blend
-            ctx.drawImage(imgB, 0, 0, canvas.width, canvas.height)
+            ctx.drawImage(imgB, dx, dy, dw, dh)
             ctx.globalAlpha = 1
           }
         }
 
         // Chrome shows the nearest frame (for the counter readout)
-        const idx = blend < 0.5 ? lo : hi
+        const idx = raw < 0.5 ? lo : hi
         if (frameNumRef.current) {
           frameNumRef.current.textContent = String(idx + 1).padStart(3, '0')
         }
@@ -241,18 +253,88 @@ export function ScrollStory() {
       // Render immediately at progress 0
       requestAnimationFrame(() => render(0))
 
-      ScrollTrigger.create({
+      const st = ScrollTrigger.create({
         trigger: container,
         start: 'top top',
         end: 'bottom bottom',
-        // Higher scrub = more cushion between actual scroll and rendered
-        // progress. 1.2s of catch-up lag smooths the perceived motion
-        // significantly without feeling laggy.
-        scrub: 1.2,
+        // Lower scrub now that we drive snap manually — too much lag
+        // makes the snap settle take seconds. ~0.7s still smooths
+        // perceived motion without making the canvas chase its target.
+        scrub: 0.7,
         pin: sticky,
         anticipatePin: 1,
         onUpdate: (self) => render(self.progress),
+        // Fires once during ScrollTrigger.create() itself (before the
+        // `st` binding is initialized), so we must read progress off
+        // `self` rather than the outer reference.
+        onRefresh: (self) => {
+          resize()
+          render(self.progress)
+        },
       })
+
+      // Snap, driven through Lenis. We can't use ScrollTrigger's `snap:`
+      // because it scrollTo's the window directly and Lenis fights it on
+      // the next frame. We also can't rely on Lenis's `scroll` event
+      // going idle — Lenis lerps asymptotically and keeps emitting
+      // micro-deltas for a long time after the user stops. The reliable
+      // signal is `st.progress` plateau, polled per rAF.
+      let snapping = false
+      let snapSafetyTimer: number | undefined
+      let lastProgress = -1
+      let stillTicks = 0
+      let rafId = 0
+      const IDLE_TICKS = 10 // ~165ms at 60fps before snap considers scroll settled
+
+      const trySnap = () => {
+        if (snapping) return
+        const lenis = getLenis()
+        if (!lenis) return
+        const progress = st.progress
+        const target = nearest(progress, CHECKPOINTS)
+        // Already at (or extremely close to) a checkpoint — nothing to do.
+        if (Math.abs(target - progress) < 0.01) return
+        const y = st.start + target * (st.end - st.start)
+        snapping = true
+        // Safety: clear the flag even if onComplete never fires (e.g.
+        // user interrupts the snap mid-animation).
+        if (snapSafetyTimer !== undefined) window.clearTimeout(snapSafetyTimer)
+        snapSafetyTimer = window.setTimeout(() => { snapping = false }, 1500)
+        lenis.scrollTo(y, {
+          duration: 0.4,
+          easing: (t: number) => 1 - Math.pow(1 - t, 3),
+          onComplete: () => {
+            snapping = false
+            if (snapSafetyTimer !== undefined) {
+              window.clearTimeout(snapSafetyTimer)
+              snapSafetyTimer = undefined
+            }
+          },
+        })
+      }
+
+      const tick = () => {
+        if (cancelled) return
+        rafId = requestAnimationFrame(tick)
+        const p = st.progress
+        if (Math.abs(p - lastProgress) < 0.0001) {
+          stillTicks++
+          if (stillTicks === IDLE_TICKS) trySnap()
+        } else {
+          stillTicks = 0
+        }
+        lastProgress = p
+      }
+      rafId = requestAnimationFrame(tick)
+
+      return () => {
+        cancelled = true
+        cancelAnimationFrame(rafId)
+        if (snapSafetyTimer !== undefined) window.clearTimeout(snapSafetyTimer)
+        window.removeEventListener('resize', resize)
+        bitmaps.forEach((b) => b?.close())
+        st.kill()
+      }
     },
     { scope: containerRef }
   )
@@ -425,18 +507,13 @@ export function ScrollStory() {
               <div className="story__progress-bar" ref={progressBarRef} />
             </div>
             <div className="story__progress-marks" aria-hidden>
-              {CHAPTERS.map((c, i) => {
-                const restPhases = PHASES.filter((p) => p.kind === 'rest')
-                const rest = restPhases[i]
-                const midpoint = (rest.from + rest.to) / 2
-                return (
-                  <span
-                    key={c.id}
-                    className="story__progress-mark"
-                    style={{ left: `${midpoint * 100}%` }}
-                  />
-                )
-              })}
+              {CHAPTERS.map((c, i) => (
+                <span
+                  key={c.id}
+                  className="story__progress-mark"
+                  style={{ left: `${CHECKPOINTS[i] * 100}%` }}
+                />
+              ))}
             </div>
             <span className="mono story__progress-pct" ref={percentRef}>
               00%
@@ -468,17 +545,11 @@ export function ScrollStory() {
         )}
       </div>
 
-      {/* Invisible scroll spacers — drive the timeline */}
+      {/* Single continuous scroll spacer — drives the timeline. The
+          continuous-rotation model doesn't need alternating rest/trans
+          regions because every scroll-pixel maps to a unique frame. */}
       <div className="story__spacers" aria-hidden>
-        <div className="story__spacer story__spacer--rest" />
-        <div className="story__spacer story__spacer--trans" />
-        <div className="story__spacer story__spacer--rest" />
-        <div className="story__spacer story__spacer--trans" />
-        <div className="story__spacer story__spacer--rest" />
-        <div className="story__spacer story__spacer--trans" />
-        <div className="story__spacer story__spacer--rest" />
-        <div className="story__spacer story__spacer--trans" />
-        <div className="story__spacer story__spacer--rest" />
+        <div className="story__spacer story__spacer--continuous" />
       </div>
     </section>
   )

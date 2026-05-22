@@ -16,16 +16,22 @@
   background: var(--paper);
 }
 
-/* Background canvas — fills the stage */
+/* Background canvas — fills the stage. The backing store is resized in
+   JS to match this element's display size × devicePixelRatio so frames
+   render at native resolution (no browser-side upscaling jitter). The
+   transform + will-change pair promote the canvas to its own GPU layer
+   so frame updates don't trigger main-thread repaints. */
 .story__canvas {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
-  object-fit: cover;
   display: block;
   z-index: 0;
   filter: contrast(1.03) saturate(1.04) brightness(0.92);
+  transform: translateZ(0);
+  will-change: transform;
+  backface-visibility: hidden;
 }
 
 /* Veil — vignette + darkening for text legibility */
@@ -572,16 +578,16 @@
   to { transform: rotate(360deg); }
 }
 
-/* Scroll spacers — these drive the timeline length */
+/* Scroll spacer — drives the timeline length. One continuous block,
+   sized to ~5 viewports of scroll for the entire 5-chapter arc. The
+   wallet rotates linearly across this whole runway; snap pulls onto
+   the chapter checkpoints when the user stops. */
 .story__spacers {
   pointer-events: none;
   visibility: hidden;
 }
-.story__spacer--rest {
-  height: 100svh;
-}
-.story__spacer--trans {
-  height: 95svh;
+.story__spacer--continuous {
+  height: 500svh;
 }
 
 /* Responsive adjustments */
