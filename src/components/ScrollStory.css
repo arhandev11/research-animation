@@ -637,4 +637,68 @@
   .story__spec:last-child { border-bottom: none; }
   .story__brand-sub { font-size: 0.95rem; }
   .story__quote-mark { font-size: 4.5rem; top: -2.5rem; }
+
+  /* Mobile hero treatment: the wallet is the focus. Pin every chapter
+     panel to the bottom ~38% of the stage as a caption card and
+     lighten the vignette so the canvas reads cleanly above. */
+  .story__panel {
+    inset: auto 0 0 0;
+    top: 62%;
+    padding: 0.75rem var(--gutter) 7rem;
+    align-content: end;
+    place-items: end center;
+    text-align: center;
+    background: linear-gradient(
+      to bottom,
+      transparent 0%,
+      rgba(13, 10, 6, 0.55) 35%,
+      rgba(13, 10, 6, 0.82) 100%
+    );
+  }
+  /* Strip non-essential bottom chrome on mobile so the panel has room */
+  .story__chrome--bottom .story__chrome-cell,
+  .story__chrome--bottom .story__chrome-cell--right {
+    display: none;
+  }
+  .story__chrome--bottom {
+    grid-template-columns: 1fr;
+    padding: 0.5rem var(--gutter) 0.75rem;
+  }
+  .story__chrome--bottom .story__progress {
+    grid-column: 1;
+    grid-row: 1;
+    margin-top: 0;
+  }
+  /* Soften the global veil so the wallet reads cleaner */
+  .story__veil {
+    background:
+      radial-gradient(
+        ellipse 100% 80% at 50% 35%,
+        transparent 50%,
+        rgba(13, 10, 6, 0.18) 80%,
+        rgba(13, 10, 6, 0.4) 100%
+      );
+  }
+  /* Shrink panel typography so it fits the caption strip */
+  .story__p1-stack { gap: 0.6rem; }
+  .story__brand { font-size: clamp(3rem, 16vw, 5rem); }
+  .story__brand-sub { font-size: 0.85rem; }
+  .story__p1-meta { font-size: 0.7rem; gap: 0.4rem; flex-wrap: wrap; justify-content: center; }
+  .story__title { gap: 0.1rem; }
+  .story__title-l1, .story__title-l2 { font-size: clamp(2rem, 10vw, 3.5rem); }
+  .story__title-sub { font-size: 0.78rem; margin-top: 0.4rem; }
+  .story__p3-card { padding: 0; background: transparent; border: 0; box-shadow: none; }
+  .story__lede { font-size: 1rem; line-height: 1.45; }
+  .story__lede-2 { font-size: 0.95rem; line-height: 1.45; margin-top: 0.6rem; }
+  .story__drop { font-size: 2.4em; }
+  .story__quote-body { font-size: clamp(1.3rem, 5.5vw, 1.9rem); line-height: 1.25; }
+  .story__quote-mark { font-size: 3rem; top: -1.5rem; }
+  .story__quote-rule { display: none; }
+  .story__p5-head { gap: 0.4rem; }
+  .story__p5-title { font-size: clamp(1.4rem, 6vw, 1.9rem); }
+  .story__specs { gap: 0.5rem; margin-top: 0.6rem; }
+  .story__spec { padding: 0.5rem 0; }
+  .story__spec-val { font-size: 1.4rem; }
+  .story__spec-note { font-size: 0.7rem; }
+  .story__p5-foot { font-size: 0.78rem; margin-top: 0.6rem; }
 }

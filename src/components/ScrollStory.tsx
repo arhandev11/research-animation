@@ -168,6 +168,9 @@ export function ScrollStory() {
       // friendly and drawImage'd much faster than HTMLImageElement, which
       // matters when we draw two per frame for the cross-fade.
       const bitmaps: (ImageBitmap | null)[] = new Array(TOTAL_FRAMES).fill(null)
+      // Tracks the most recent progress so out-of-order bitmap loads can
+      // repaint the *currently visible* frame, not just frame 1.
+      let currentProgress = 0
       let loadedCount = 0
       let failedCount = 0
       let cancelled = false
@@ -188,7 +191,10 @@ export function ScrollStory() {
             bitmaps[idx] = bmp
             loadedCount++
             setLoaded(loadedCount)
-            if (idx === 0) render(0)
+            // Repaint with the latest progress so the first visible
+            // frame appears as soon as its bitmap finishes decoding,
+            // regardless of load order.
+            render(currentProgress)
           })
           .catch(() => {
             failedCount++
@@ -197,6 +203,7 @@ export function ScrollStory() {
       }
 
       const render = (progress: number) => {
+        currentProgress = progress
         const f = frameAt(progress)
         // Sub-frame index — fractional part is used to cross-fade
         // between adjacent frames so transitions look smooth instead
@@ -284,7 +291,7 @@ export function ScrollStory() {
       let lastProgress = -1
       let stillTicks = 0
       let rafId = 0
-      const IDLE_TICKS = 10 // ~165ms at 60fps before snap considers scroll settled
+      const IDLE_TICKS = 3 // ~50ms at 60fps before snap considers scroll settled
 
       const trySnap = () => {
         if (snapping) return
@@ -301,7 +308,7 @@ export function ScrollStory() {
         if (snapSafetyTimer !== undefined) window.clearTimeout(snapSafetyTimer)
         snapSafetyTimer = window.setTimeout(() => { snapping = false }, 1500)
         lenis.scrollTo(y, {
-          duration: 0.4,
+          duration: 0.3,
           easing: (t: number) => 1 - Math.pow(1 - t, 3),
           onComplete: () => {
             snapping = false
